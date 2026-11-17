@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { claimLock, releaseLock } from "./lock.ts";
+import { claimLock, releaseLock, renewLock, LEASE_MS } from "./lock.ts";
 import { connectGateway, Intents, type Gateway, type GatewayState } from "./gateway.ts";
 import { DiscordRest } from "./rest.ts";
 import { loadConfig, missingConfig } from "./config.ts";
@@ -29,6 +29,7 @@ export default function discordComms(pi: ExtensionAPI) {
   let route: Router | undefined;
   let channelId: string | undefined;
   let dormant: string | undefined;
+  let lease: NodeJS.Timeout | undefined;
   let lastState: GatewayState = "idle";
   let lastDetail = "";
   // Set while an ask-style prompt owned by another extension is on Discord, whether as the
@@ -186,6 +187,12 @@ export default function discordComms(pi: ExtensionAPI) {
 
   const deliver = async (ctx: ExtensionContext | undefined, channel: string, messageId: string, text: string) => {
     if (!ctx) return;
+    // The fence that matters: a duplicate gateway still sees every message, so prove this
+    // session owns the channel before injecting a second copy into a second agent.
+    if (!renewLock(tag)) {
+      loseGateway("taken over by another Pi session");
+      return;
+    }
     try {
       // Idle: a normal turn. Streaming: queued so the run is not torn up mid-flight.
       if (ctx.isIdle()) pi.sendUserMessage(text);
@@ -216,7 +223,24 @@ export default function discordComms(pi: ExtensionAPI) {
     renderStatus();
   };
 
+  // Standing down after another session takes the gateway: the socket has to go, or this
+  // process keeps receiving and answering everything the new owner receives.
+  const loseGateway = (why: string) => {
+    dormant = why;
+    disconnect();
+    log(why, true);
+    renderStatus();
+  };
+
   const connect = () => {
+    // A live socket is already ours, and reconnecting would overwrite gw and orphan it: an
+    // orphan keeps heartbeating and delivering inbound messages into a session nothing can
+    // see, which is how one process ends up holding the channel twice. A socket Discord
+    // rejected outright is disposed instead, so `/discord connect` can still retry one.
+    if (gw) {
+      if (gw.state() !== "closed") return;
+      disconnect();
+    }
     const problem = missingConfig(cfg);
     if (problem) {
       dormant = problem;
@@ -250,9 +274,18 @@ export default function discordComms(pi: ExtensionAPI) {
         else renderStatus();
       },
     });
+
+    // Holding the lock once is not enough: ownership has to be provable for as long as the
+    // socket is open, so the lease stays warm and we yield the moment it is not ours.
+    lease = setInterval(() => {
+      if (!renewLock(tag)) loseGateway("taken over by another Pi session");
+    }, LEASE_MS);
+    lease.unref();
   };
 
   const disconnect = () => {
+    if (lease) clearInterval(lease);
+    lease = undefined;
     gw?.close();
     gw = undefined;
     rest = undefined;
@@ -264,7 +297,7 @@ export default function discordComms(pi: ExtensionAPI) {
     route = undefined;
     channelId = undefined;
     mirroredCallId = undefined;
-    releaseLock();
+    releaseLock(tag);
   };
 
   pi.registerCommand("discord", {
