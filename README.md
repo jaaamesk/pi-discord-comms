@@ -50,6 +50,22 @@ npm run doctor
 
 That checks the token, that the bot can see the channel, that the bot is actually in the guild, that your user ID resolves, and then posts a real embed. It never prints the token, so its output is safe to paste into a bug report.
 
+### More than one computer
+
+**One bot and one channel per computer. They do not share.**
+
+Discord's connection limit is per **bot token**, not per person, and the guard that stops two Pi windows on one machine fighting lives in that machine's `~/.pi/agent` — a second computer has its own copy of that file and cannot see the first one's. Two computers on one token therefore hold two gateway connections for one shard, and Discord documents that combination as unspecified behaviour: your reply reaches every agent on it, or none. Nothing at this layer can arbitrate between machines.
+
+So each computer gets its own bot and its own channel:
+
+1. Developer Portal → **New Application**, once per computer. Repeat the whole Discord setup above for each: reset the token, enable Message Content Intent, invite it to your server.
+2. One channel per computer, named for the machine (`pi-macbook`, `pi-desktop`), so you always know which machine an embed came from and which one a reply is aimed at.
+3. Put that computer's token and channel ID in **that computer's** `~/.pi/agent/discord-comms.json`, then `npm run doctor` there.
+
+Both halves are required. Separate bots sharing one channel still cross-contaminate: every bot in a channel receives every message posted to it, so all of your Pi instances would act on one reply. Separate channels sharing one bot is also wrong: it fixes delivery but leaves the shared-token connections Discord defines no behaviour for.
+
+What you give up is a single feed — catching up means glancing at each `pi-*` channel. One shared feed with per-machine control is possible (every computer posts to one channel, but listens only on its own), but that is a config key and a code change, not setup.
+
 ## Configuration
 
 | Key | Meaning | Default |
@@ -145,16 +161,17 @@ npm run probe          # posts real buttons, then a real click must resolve them
 |---|---|
 | Embeds arrive, buttons do nothing, Discord toasts `This interaction failed` | No `INTERACTION_CREATE` reached the process, or the ack was rejected. Run `/discord status`: `0 clicks` means the socket, the app's presence in the guild, or another gateway owner; a non-zero count with `0 answered` means the click was refused, and the refusal text tells you whether it was the user ID or a stale request. |
 | Embeds arrive but nothing you type in the channel ever reaches the agent | The gateway is not `ready` (inbound messages and clicks both arrive over it). Footer and `/discord status` name the state and the reason. |
-| `/discord status` says `dormant` | Another live Pi process holds the single gateway connection. `/discord disconnect` there, `/discord connect` here. |
+| `/discord status` says `dormant` | Another live Pi process on **this machine** holds the gateway. `/discord disconnect` there, `/discord connect` here. |
+| One Discord reply makes two Pi instances act, or none of them act | They share a bot token across computers, and Discord does not define what two connections on one token do. One bot and one channel per computer: [More than one computer](#more-than-one-computer). |
 | Approvals never appear | `/discord risk <command>` shows whether the policy gates that call at all, and `!status` in the channel shows the live `approvals` mode. |
 | A question appears with no buttons and says to answer in the terminal | No bridge: the published `pi-ask-user` is loaded, which can show a question but not accept one from outside. `/discord status` says `no bridge: read-only mirror`. |
 | You answered a question and it says nothing was answered | Either surface can win, and the loser is told rather than ignored. Check the terminal: the question is closed if the keyboard got there first, and if it is still open the answer named an option that question does not offer. |
 
-`npm run probe` is the way to settle a click question for certain: it connects to the gateway on its own, posts a real approval embed with real buttons, prints the `INTERACTION_CREATE` frame it receives (type, `custom_id`, clicker, channel — never the continuation token), and exits 0 only when a click actually resolves the blocked call. It refuses to run while a live Pi session holds the lock, because a second gateway connection evicts that one; stop it first or pass `--force`.
+`npm run probe` is the way to settle a click question for certain: it connects to the gateway on its own, posts a real approval embed with real buttons, prints the `INTERACTION_CREATE` frame it receives (type, `custom_id`, clicker, channel — never the continuation token), and exits 0 only when a click actually resolves the blocked call. It refuses to run while a live Pi session holds the lock, because a second gateway connection on that token interferes with it; stop that session first or pass `--force`.
 
 ## Known limits
 
-- One gateway connection at a time, not one per project. Only the holder gets notifications and answers inbound messages, and a session that loses the lease closes its own socket, so a reply typed in Discord reaches exactly one agent. Move it deliberately with `/discord disconnect` in the old window then `/discord connect` in the new one, and see who holds it with `/discord status`; a lock orphaned by a killed or wedged process is reclaimed on its own, but a dormant session does not adopt the gateway until you connect it. A hub daemon that fans out to several Pi sessions over a Unix socket — one bot, one gateway connection, one channel per project — is the planned fix.
+- One gateway connection at a time **per computer**, not one per project, and not one per human. Only the holder gets notifications and answers inbound messages, and a session that loses the lease closes its own socket, so a reply typed in Discord reaches exactly one agent on that machine. Move it deliberately with `/discord disconnect` in the old window then `/discord connect` in the new one, and see who holds it with `/discord status`; a lock orphaned by a killed or wedged process is reclaimed on its own, but a dormant session does not adopt the gateway until you connect it. This guarantee is enforced with a file on the local disk, so it does not extend across computers — run one bot and one channel per computer. A hub daemon that fans out to several Pi sessions over a socket — one bot, one gateway connection, one channel per project — is the planned fix.
 - Prompts owned by **other** extensions get a mirrored copy, not remote buttons. `ui_prompt_start` reports only the prompt kind, and Pi passes no title at all for `custom` prompts, so this extension re-reads the pending tool call to recover the question, its context, and its numbered options. You still answer at the keyboard: nothing in Pi lets another extension inject an answer into a prompt it does not own. Answerable questions would mean this extension owning the tool, which replaces the other extension's terminal UI.
 - No live progress line yet, so a long run is silent until it settles; a `Detail` follow-up message is the current way to see full tool input.
 - `channelId: "dm"` works, but bots may only open a DM with a user who shares a guild with them, so the invite step is still required.
