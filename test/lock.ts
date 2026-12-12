@@ -1,5 +1,5 @@
 // One gateway owner per bot token, and only one at a time.
-// Run: node --experimental-strip-types test/lock.ts
+// Run: tsx test/lock.ts
 import { mkdtempSync, readFileSync, readdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -61,9 +61,11 @@ const takesBackItsOwn = renewLock("orphan") && ownerTag() === "orphan";
 
 // Simultaneous startups (several terminals, a restored session) must produce one winner.
 // spawn, not spawnSync: the claimers have to be alive at the same time to be racing.
+// --import tsx, not --experimental-strip-types: some node builds ship without TypeScript
+// support compiled in (ERR_NO_TYPESCRIPT), and tsx works on every node >= 18.
 const raceOne = (tag: string) =>
   new Promise<string>((resolve) => {
-    const child = spawn(process.execPath, ["--experimental-strip-types", fileURLToPath(import.meta.url)], {
+    const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url)], {
       env: { ...process.env, LOCK_TEST_TAG: tag, PI_CODING_AGENT_DIR: dir },
     });
     let out = "";

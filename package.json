@@ -17,10 +17,10 @@
   },
   "scripts": {
     "check": "tsc -p .",
-    "test": "node --experimental-strip-types test/approvals.ts && node --experimental-strip-types test/interactions.ts && node --experimental-strip-types test/ask-mirror.ts && node --experimental-strip-types test/ask-bridge.ts && node --experimental-strip-types test/lock.ts && node --experimental-strip-types test/extension-load.ts",
-    "test:gateway": "node --experimental-strip-types test/gateway.ts",
-    "probe": "node --experimental-strip-types test/interaction-probe.ts",
-    "doctor": "node --experimental-strip-types test/doctor.ts"
+    "test": "tsx test/approvals.ts && tsx test/interactions.ts && tsx test/ask-mirror.ts && tsx test/ask-bridge.ts && tsx test/lock.ts && tsx test/extension-load.ts",
+    "test:gateway": "tsx test/gateway.ts",
+    "probe": "tsx test/interaction-probe.ts",
+    "doctor": "tsx test/doctor.ts"
   },
   "pi": {
     "extensions": ["./extensions"]
@@ -31,6 +31,7 @@
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "^1.3.0",
     "@types/node": "^26.6.5",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
 }
