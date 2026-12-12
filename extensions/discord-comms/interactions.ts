@@ -1,5 +1,6 @@
 import type { ApprovalBroker, Decision } from "./approvals.ts";
 import type { AskBridge } from "./ask-bridge.ts";
+import type { RpivBridge } from "./rpiv-bridge.ts";
 import type { DiscordRest } from "./rest.ts";
 import { CallbackType, EPHEMERAL, InteractionType, clip, type Interaction } from "./types.ts";
 
@@ -23,6 +24,8 @@ export function createInteractionRouter(deps: {
   broker: ApprovalBroker;
   /** Absent when nothing can answer prompts, which is the usual case with the published pi-ask-user. */
   prompts?: AskBridge;
+  /** Absent when the rpiv questionnaire bridge was not wired up, which is the usual case without it. */
+  rpiv?: RpivBridge;
   userId: string;
   log: (message: string, warning?: boolean) => void;
 }): Router {
@@ -67,13 +70,19 @@ export function createInteractionRouter(deps: {
     }
     if (outcome.kind === "decision") return { code: "decision", decision: outcome.decision };
 
-    // Two brokers share the channel: approvals carry `pi:` buttons, prompt answers carry `ask:`.
+    // Three brokers share the channel: approvals carry `pi:` buttons, fork prompt answers carry
+    // `ask:`, and rpiv questionnaire answers carry `rpiv:`.
     const ask = await deps.prompts?.handle(interaction);
     if (ask && ask.kind !== "unknown") {
       // A refused answer is told to the clicker: "nothing was answered" has to be visible, or a
       // lost answer looks like a delivered one.
       if (ask.kind === "refused") await say(ask.note);
       return { code: ask.kind, note: ask.kind === "toggled" || ask.kind === "answered" ? ask.note : undefined };
+    }
+    const rpiv = await deps.rpiv?.handle(interaction);
+    if (rpiv && rpiv.kind !== "unknown") {
+      if (rpiv.kind === "refused") await say(rpiv.note);
+      return { code: rpiv.kind, note: rpiv.kind === "toggled" || rpiv.kind === "answered" ? rpiv.note : undefined };
     }
     await say(STALE);
     return { code: "stale", note: `custom_id ${interaction.data?.custom_id ?? "(none)"}` };

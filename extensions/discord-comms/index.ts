@@ -6,6 +6,7 @@ import { loadConfig, missingConfig } from "./config.ts";
 import { ApprovalBroker, riskReason } from "./approvals.ts";
 import { createInteractionRouter, type RouteCode, type Router } from "./interactions.ts";
 import { AskBridge } from "./ask-bridge.ts";
+import { RpivBridge } from "./rpiv-bridge.ts";
 import { mirrorMessage, questionMirror } from "./ask-mirror.ts";
 import { COLORS, buildEmbed, clip, type DiscordMessage, type Embed, type Interaction, type MessagePayload } from "./types.ts";
 
@@ -26,6 +27,7 @@ export default function discordComms(pi: ExtensionAPI) {
   let rest: DiscordRest | undefined;
   let broker: ApprovalBroker | undefined;
   let asks: AskBridge | undefined;
+  let rpivBridge: RpivBridge | undefined;
   let route: Router | undefined;
   let channelId: string | undefined;
   let dormant: string | undefined;
@@ -65,15 +67,16 @@ export default function discordComms(pi: ExtensionAPI) {
     );
   };
 
-  const send = async (payload: MessagePayload): Promise<boolean> => {
-    if (!rest || !channelId) return false;
+  // Returns the sent message's id, or undefined when the send did not happen: the rpiv mirror
+  // upgrade needs the id of the message it is going to edit.
+  const send = async (payload: MessagePayload): Promise<string | undefined> => {
+    if (!rest || !channelId) return undefined;
     try {
-      await rest.send(channelId, payload);
-      return true;
+      return (await rest.send(channelId, payload)).id;
     } catch (err) {
       // A failed notification must never take a run down with it.
       log(`send failed — ${(err as Error).message}`, true);
-      return false;
+      return undefined;
     }
   };
 
@@ -123,6 +126,7 @@ export default function discordComms(pi: ExtensionAPI) {
           `level: ${cfg.level} · approvals: ${cfg.approvals}${broker?.allowingEverything ? " (allowed everything this session)" : ""}`,
           `approvals pending: ${broker?.pendingCount ?? 0} · raceTerminal: ${cfg.raceTerminal}`,
           `ask prompts: ${asks?.openCount ?? 0} open · ${asks?.answerableCount ?? 0} answerable · ${asks?.bridged ? "bridge live" : "no bridge: read-only mirror"}`,
+          `rpiv questionnaires: ${rpivBridge?.openCount ?? 0} open · last verdict: ${rpivBridge?.lastVerdict ?? "none"}`,
           `clicks: ${seenInteractions} seen · ${stats.decision} decisions · ${stats.answered} answers · ${stats.toggled} picks · ${stats.detail} detail · ${stats.stale} stale · ${stats.refused} refused · ${stats["wrong-user"]} not you`,
           `last event: ${lastEvent}`,
           `last problem: ${lastProblem || "none"}`,
@@ -158,8 +162,10 @@ export default function discordComms(pi: ExtensionAPI) {
     }
 
     // An open ask_user question owns the next reply. On a phone there is nothing to tell an
-    // answer from a new instruction, and guessing wrong loses the answer silently.
-    const verdict = await asks?.inbound(text);
+    // answer from a new instruction, and guessing wrong loses the answer silently. AskBridge
+    // stays first: it serves the legacy fork contract, and rpiv's bridge only ever sees text
+    // the fork left unclaimed.
+    const verdict = (await asks?.inbound(text)) ?? (await rpivBridge?.inbound(text));
     if (verdict) {
       if (verdict.kind === "chat") {
         await deliver(ctx, channel, message.id, verdict.text);
@@ -255,7 +261,8 @@ export default function discordComms(pi: ExtensionAPI) {
     rest = new DiscordRest(cfg.token!);
     broker = new ApprovalBroker(rest, cfg, tag, () => channelId, log);
     asks = new AskBridge({ rest, tag, channel: () => channelId, log, footer: footerText });
-    route = createInteractionRouter({ rest, broker, prompts: asks, userId: cfg.userId!, log });
+    rpivBridge = new RpivBridge({ rest, tag, channel: () => channelId, events: pi.events, log, footer: footerText });
+    route = createInteractionRouter({ rest, broker, prompts: asks, rpiv: rpivBridge, userId: cfg.userId!, log });
     gw = connectGateway({
       token: cfg.token!,
       intents: Intents.Guilds | Intents.GuildMessages | Intents.MessageContent,
@@ -294,6 +301,8 @@ export default function discordComms(pi: ExtensionAPI) {
     // /discord connect re-adopts whatever is open from scratch.
     asks?.close();
     asks = undefined;
+    rpivBridge?.close();
+    rpivBridge = undefined;
     route = undefined;
     channelId = undefined;
     mirroredCallId = undefined;
@@ -395,7 +404,14 @@ export default function discordComms(pi: ExtensionAPI) {
     if (questionMirror(event.toolName, input)) {
       mirroredCallId = event.toolCallId;
       const mirror = asks?.attach() ? undefined : mirrorMessage(event.toolName, input, footerText());
-      if (mirror) void send(mirror);
+      if (mirror) {
+        // rpiv's prompt event lands milliseconds later and upgrades this message into the live
+        // first question, so its id has to be known before the tool call runs: await the send.
+        if (event.toolName === "ask_user_question") {
+          const id = await send(mirror);
+          if (id) rpivBridge?.handMirror(event.toolCallId, id);
+        } else void send(mirror);
+      }
     }
     if (cfg.approvals === "off" || !broker || broker.allowingEverything) return undefined;
     const annotations = pi.getAllTools().find((tool) => tool.name === event.toolName)?.annotations;

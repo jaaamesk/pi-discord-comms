@@ -17,7 +17,7 @@
   },
   "scripts": {
     "check": "tsc -p .",
-    "test": "tsx test/approvals.ts && tsx test/interactions.ts && tsx test/ask-mirror.ts && tsx test/ask-bridge.ts && tsx test/lock.ts && tsx test/extension-load.ts",
+    "test": "tsx test/approvals.ts && tsx test/interactions.ts && tsx test/ask-mirror.ts && tsx test/ask-bridge.ts && tsx test/rpiv-bridge.ts && tsx test/lock.ts && tsx test/extension-load.ts",
     "test:gateway": "tsx test/gateway.ts",
     "probe": "tsx test/interaction-probe.ts",
     "doctor": "tsx test/doctor.ts"
